@@ -11,7 +11,7 @@ from .history import FEE_FIELDS
 PLUGIN_NAME = "astrbot_plugin_hun_utility_balance"
 
 FEE_LABELS = {"light": "照明", "ac": "空调", "water": "水表", "hot_water": "热水"}
-RECORD_KINDS = ("electricity", "water", "consume")
+RECORD_KINDS = ("light", "ac", "water", "consume")
 
 
 class HNUUtilityPageAPI:
@@ -107,9 +107,9 @@ class HNUUtilityPageAPI:
         """Return recharge or consume records fetched from the upstream APIs.
 
         Query parameters:
-            type: Record kind (electricity/water/consume, default electricity).
+            type: Record kind (light/ac/water/consume, default light).
         """
-        kind = request.query.get("type", "electricity")
+        kind = request.query.get("type", "light")
         if kind not in RECORD_KINDS:
             return error_response("invalid record type")
         openid = self.plugin._get_openid()

@@ -107,12 +107,13 @@ const props = defineProps({
 const PAGE_SIZE = 20;
 
 const kindOptions = computed(() => [
-  { title: t("records.kindElectricity", "电费充值"), value: "electricity" },
+  { title: t("records.kindLight", "照明充值"), value: "light" },
+  { title: t("records.kindAc", "空调充值"), value: "ac" },
   { title: t("records.kindWater", "水费充值"), value: "water" },
   { title: t("records.kindConsume", "用水明细"), value: "consume" },
 ]);
 
-const kind = ref("electricity");
+const kind = ref("light");
 const items = ref([]);
 const loading = ref(false);
 const loadError = ref("");

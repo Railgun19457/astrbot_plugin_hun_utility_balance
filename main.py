@@ -549,7 +549,7 @@ class HNUUtilityBalancePlugin(Star):
         """Fetch recharge or consume records for the WebUI page.
 
         Args:
-            kind: One of ``electricity``, ``water`` or ``consume``.
+            kind: One of ``light``, ``ac``, ``water`` or ``consume``.
 
         Returns:
             A tuple of normalized record dicts and an error message (None when
@@ -576,8 +576,11 @@ class HNUUtilityBalancePlugin(Star):
         openid: str,
         kind: str,
     ) -> tuple[list[dict[str, Any]], str | None]:
-        if kind == "electricity":
-            room_sources = ((1, "照明", "light"), (2, "空调", "ac"))
+        if kind == "light":
+            room_sources = ((1, "照明", "light"),)
+            consume_type = 2
+        elif kind == "ac":
+            room_sources = ((2, "空调", "ac"),)
             consume_type = 2
         else:
             room_sources = ((3, "水表", "water"),)
@@ -616,9 +619,14 @@ class HNUUtilityBalancePlugin(Star):
             )
             if personal is not None:
                 # Personal recharge records overlap with room records for the
-                # current room; keep room entries and only append unmatched
-                # personal records (e.g. recharges for a previous room).
+                # current room and mix lighting/AC under consumeType=2; filter
+                # by kind and only append unmatched personal records.
                 for rec in personal:
+                    desc = str(rec.get("desc") or "")
+                    if kind == "ac" and "空调" not in desc:
+                        continue
+                    if kind == "light" and "空调" in desc:
+                        continue
                     key = (
                         str(rec.get("time") or "").strip(),
                         round(float(rec.get("amount") or 0), 2),
