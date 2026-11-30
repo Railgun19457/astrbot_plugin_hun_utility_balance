@@ -1,0 +1,92 @@
+{
+  "metadata": {
+    "display_name": "HNU水电费查询",
+    "short_desc": "海南大学水电费查询与低余额提醒插件。",
+    "desc": "海大售电水电费查询与低余额提醒插件，提供 WebUI 可视化页面。"
+  },
+  "views": {
+    "dashboard": {
+      "title": "水电费查询",
+      "refresh": "刷新",
+      "header": {
+        "autoCheck": "自动检测每 {minutes} 分钟",
+        "snapshots": "已记录 {count} 条余额",
+        "refreshed": "已刷新最新余额"
+      },
+      "nav": {
+        "overview": "总览",
+        "records": "充值记录"
+      },
+      "fee": {
+        "light": "照明",
+        "ac": "空调",
+        "water": "水表",
+        "hot_water": "热水"
+      },
+      "range": {
+        "days7": "近 7 天",
+        "days30": "近 30 天",
+        "days90": "近 90 天"
+      },
+      "common": {
+        "enabled": "已启用",
+        "disabled": "已停用",
+        "minutes": "分钟",
+        "yuan": "元"
+      },
+      "overview": {
+        "account": "账户信息",
+        "config": "检测配置",
+        "name": "姓名",
+        "school": "学校",
+        "building": "楼栋",
+        "room": "房间",
+        "autoCheckLabel": "自动检测",
+        "intervalLabel": "检测频率",
+        "llmToolLabel": "LLM 工具",
+        "remindersLabel": "提醒规则",
+        "openidLabel": "OpenID",
+        "empty": "暂无余额数据，请先在插件配置中填写 openid。"
+      },
+      "usage": {
+        "title": "水电余额曲线",
+        "caption": "消费时蓝色下降，充值时绿色跃升（充值记录同步自学校接口）",
+        "summaryTitle": "{range}总用量（{fee}）",
+        "activeDaysLabel": "有记录天数",
+        "maxDayLabel": "单日最高",
+        "avgDayLabel": "日均用量",
+        "rechargeLabel": "区间充值",
+        "rechargeListTitle": "区间充值明细",
+        "rechargeCount": "{count} 笔",
+        "rechargeSummary": "{count} 笔充值",
+        "noRecharges": "当前时间范围内暂无充值记录",
+        "legendBalance": "余额走势",
+        "legendRechargeJump": "充值跃升",
+        "legendRecharge": "充值",
+        "balanceLabel": "余额",
+        "beforeRecharge": "充值前",
+        "noSnapshotNote": "暂无当时余额快照",
+        "chartTitle": "余额走势",
+        "noData": "暂无余额数据，插件查询到余额后会自动记录",
+        "rangeCaption": "{days} 天 · {points} 个采样点",
+        "firstSample": "最早样本 {date}"
+      },
+      "records": {
+        "title": "充值记录",
+        "time": "时间",
+        "amount": "金额（元）",
+        "desc": "说明",
+        "totalAmountLabel": "合计金额",
+        "kindElectricity": "电费充值",
+        "kindWater": "水费充值",
+        "kindConsume": "用水明细",
+        "total": "共 {count} 条 · 合计 {amount} 元",
+        "empty": "暂无记录",
+        "loading": "加载中..."
+      },
+      "error": {
+        "generic": "操作失败"
+      }
+    }
+  }
+}

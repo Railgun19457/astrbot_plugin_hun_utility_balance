@@ -1,0 +1,92 @@
+{
+  "metadata": {
+    "display_name": "HNU Utility Balance",
+    "short_desc": "Hainan University utility balance query and low-balance alerts.",
+    "desc": "HNU utility balance query and low-balance alert plugin with a WebUI dashboard."
+  },
+  "views": {
+    "dashboard": {
+      "title": "Utility Balance",
+      "refresh": "Refresh",
+      "header": {
+        "autoCheck": "Auto check every {minutes} minutes",
+        "snapshots": "{count} balance records",
+        "refreshed": "Latest balances refreshed"
+      },
+      "nav": {
+        "overview": "Overview",
+        "records": "Records"
+      },
+      "fee": {
+        "light": "Lighting",
+        "ac": "Air conditioning",
+        "water": "Water",
+        "hot_water": "Hot water"
+      },
+      "range": {
+        "days7": "Last 7 days",
+        "days30": "Last 30 days",
+        "days90": "Last 90 days"
+      },
+      "common": {
+        "enabled": "Enabled",
+        "disabled": "Disabled",
+        "minutes": "minutes",
+        "yuan": "CNY"
+      },
+      "overview": {
+        "account": "Account",
+        "config": "Check settings",
+        "name": "Name",
+        "school": "School",
+        "building": "Building",
+        "room": "Room",
+        "autoCheckLabel": "Auto check",
+        "intervalLabel": "Interval",
+        "llmToolLabel": "LLM tool",
+        "remindersLabel": "Reminders",
+        "openidLabel": "OpenID",
+        "empty": "No balance data yet. Fill in the openid in the plugin config."
+      },
+      "usage": {
+        "title": "Balance curve",
+        "caption": "Drops in blue during consumption and jumps in green on recharge (synced from official records)",
+        "summaryTitle": "{range} total ({fee})",
+        "activeDaysLabel": "Days with data",
+        "maxDayLabel": "Max per day",
+        "avgDayLabel": "Daily average",
+        "rechargeLabel": "Recharges",
+        "rechargeListTitle": "Recharge events",
+        "rechargeCount": "{count} events",
+        "rechargeSummary": "{count} recharges",
+        "noRecharges": "No recharges detected in this range",
+        "legendBalance": "Balance",
+        "legendRechargeJump": "Recharge jump",
+        "legendRecharge": "Recharge",
+        "balanceLabel": "Balance",
+        "beforeRecharge": "Before recharge",
+        "noSnapshotNote": "No balance snapshot at this time",
+        "chartTitle": "Balance trend",
+        "noData": "No balance data yet. The plugin records balances after each query.",
+        "rangeCaption": "{days} days · {points} samples",
+        "firstSample": "First sample {date}"
+      },
+      "records": {
+        "title": "Recharge records",
+        "time": "Time",
+        "amount": "Amount (CNY)",
+        "desc": "Description",
+        "totalAmountLabel": "Total amount",
+        "kindElectricity": "Electricity",
+        "kindWater": "Water",
+        "kindConsume": "Water usage",
+        "total": "{count} records · {amount} CNY total",
+        "empty": "No records",
+        "loading": "Loading..."
+      },
+      "error": {
+        "generic": "Operation failed"
+      }
+    }
+  }
+}

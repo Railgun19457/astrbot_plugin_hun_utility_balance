@@ -7,19 +7,22 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
-
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.message_components import Plain
-from astrbot.api.star import Context, Star
+from astrbot.api.star import Context, Star, StarTools
 
+from .page import HNUUtilityPageAPI
+from .page.history import SnapshotHistory
 from .tools import build_llm_tools
-
 
 BASE_URL = "https://sdxt.hainanu.edu.cn/scanQRWaterCtrl_redis_hndx1/service"
 APP_ID = "sz@cgdz#2021$11"
 APP_SECRET = "&szcgdz"
 DEFAULT_TIMEOUT = 10.0
+
+PAGE_BALANCE_CACHE_SECONDS = 30.0
+PAGE_RECORDS_CACHE_SECONDS = 120.0
 
 TEMPLATE_KEY_FIELD = "__template_key"
 LEGACY_TEMPLATE_KEY_FIELD = "template"
@@ -32,7 +35,6 @@ DEFAULT_QUERY_DISPLAY_ITEMS = {
     "照明",
     "空调",
     "水表",
-    "检测提示",
 }
 
 
@@ -88,23 +90,40 @@ class HNUUtilityBalancePlugin(Star):
         self._invalid_reminders_warned = False
         self._register_llm_tools()
 
+        # Balance snapshot history and page caches.
+        self.data_dir = StarTools.get_data_dir()
+        self.history = SnapshotHistory(self.data_dir / "balance_history.json")
+        self._balance_cache: tuple[float, dict[str, Any]] | None = None
+        self._records_cache: dict[
+            str, tuple[float, list[dict[str, Any]], str | None]
+        ] = {}
+        self._fee_recharges_cache: dict[
+            str, tuple[float, list[dict[str, Any]] | None]
+        ] = {}
+        self.page_api = HNUUtilityPageAPI(self)
+        self.page_api.register()
+
     @filter.command("水电查询")
     async def query_balance(self, event: AstrMessageEvent):
         """从接口获取最新水电费余额，并刷新下一次自动检测时间。"""
 
-        openid = self._extract_command_arg(event.message_str) or self._get_openid()
+        arg_openid = self._extract_command_arg(event.message_str)
+        configured_openid = self._get_openid()
+        openid = arg_openid or configured_openid
         if not openid:
             yield event.plain_result(
                 "未配置 openid。请在插件配置中填写 openid，或使用：水电查询 <openid>"
             )
             return
 
-        result, err = await self._query(openid)
+        is_configured = bool(configured_openid and openid == configured_openid)
+        result, err = await self._query(openid, record_history=is_configured)
         if err:
             yield event.plain_result(f"查询失败：{err}")
             return
 
-        self._update_next_auto_check_time(notify=True)
+        if is_configured:
+            self._update_next_auto_check_time(notify=True)
         yield event.plain_result(self._format_query_reply(result))
 
     @filter.on_astrbot_loaded()
@@ -308,13 +327,21 @@ class HNUUtilityBalancePlugin(Star):
             )
             return False
 
-    async def _query(self, openid: str) -> tuple[dict[str, Any], str | None]:
+    async def _query(
+        self,
+        openid: str,
+        *,
+        record_history: bool = True,
+    ) -> tuple[dict[str, Any], str | None]:
         try:
             async with httpx.AsyncClient(
                 verify=False,
                 timeout=DEFAULT_TIMEOUT,
             ) as client:
-                return await self._query_with_client(client, openid)
+                result, err = await self._query_with_client(client, openid)
+                if not err and record_history and openid == self._get_openid():
+                    self.history.record(result)
+                return result, err
         except httpx.HTTPError as exc:
             return {}, f"网络错误：{exc}"
         except Exception as exc:  # noqa: BLE001
@@ -431,6 +458,353 @@ class HNUUtilityBalancePlugin(Star):
         if isinstance(data, dict):
             return data
         return {"statusCode": "500", "message": "接口返回格式异常"}
+
+    # ── WebUI page support ───────────────────────────────────────
+
+    async def fetch_balance_snapshot(
+        self,
+        *,
+        force: bool = False,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Return the current balance, refreshing the upstream result when stale.
+
+        The page reads balances from this cached snapshot so tab switches do not
+        hammer the upstream service. History is recorded inside ``_query`` so
+        every successful query (command, auto check, LLM tool) contributes a
+        snapshot.
+
+        Args:
+            force: Bypass the short-lived page cache and query the service now.
+
+        Returns:
+            A tuple of the balance result and an error message (None on success).
+        """
+        openid = self._get_openid()
+        if not openid:
+            return {}, "未配置 openid"
+
+        now = time.monotonic()
+        if (
+            not force
+            and self._balance_cache is not None
+            and now - self._balance_cache[0] < PAGE_BALANCE_CACHE_SECONDS
+        ):
+            return self._balance_cache[1], None
+
+        result, err = await self._query(openid)
+        if not err:
+            self._balance_cache = (now, result)
+        return result, err
+
+    def clear_page_records_cache(self) -> None:
+        """Drop cached recharge / consume records so the page reloads them."""
+        self._records_cache.clear()
+        self._fee_recharges_cache.clear()
+
+    async def fetch_fee_recharges(self, fee: str) -> list[dict[str, Any]] | None:
+        """Fetch upstream recharge records for a single fee type.
+
+        Args:
+            fee: One of ``light``, ``ac``, ``water`` or ``hot_water``.
+
+        Returns:
+            Normalized recharge records on success, or ``None`` when the
+            upstream request failed or ``openid`` is not configured.
+        """
+        cached = self._fee_recharges_cache.get(fee)
+        if cached and time.monotonic() - cached[0] < PAGE_RECORDS_CACHE_SECONDS:
+            return cached[1]
+
+        openid = self._get_openid()
+        if not openid:
+            return None
+
+        room_params: dict[str, tuple[int, int, str]] = {
+            "light": (2, 1, "照明"),
+            "ac": (2, 2, "空调"),
+            "water": (3, 3, "水表"),
+        }
+        async with httpx.AsyncClient(
+            verify=False,
+            timeout=DEFAULT_TIMEOUT,
+        ) as client:
+            if fee in room_params:
+                consume_type, room_type, label = room_params[fee]
+                records = await self._get_room_buy_records(
+                    client, openid, consume_type, room_type, label
+                )
+            elif fee == "hot_water":
+                records = await self._get_water_orders(client, openid)
+            else:
+                return None
+
+        if records is not None:
+            self._fee_recharges_cache[fee] = (time.monotonic(), records)
+        return records
+
+    async def fetch_page_records(
+        self,
+        kind: str,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Fetch recharge or consume records for the WebUI page.
+
+        Args:
+            kind: One of ``electricity``, ``water`` or ``consume``.
+
+        Returns:
+            A tuple of normalized record dicts and an error message (None when
+            at least one source succeeded). Sources that fail individually are
+            skipped and reported through the returned error.
+        """
+        cached = self._records_cache.get(kind)
+        if cached and time.monotonic() - cached[0] < PAGE_RECORDS_CACHE_SECONDS:
+            return cached[1], cached[2]
+
+        openid = self._get_openid()
+        if not openid:
+            return [], "未配置 openid"
+
+        if kind == "consume":
+            items, err = await self._fetch_consume_records(openid)
+        else:
+            items, err = await self._fetch_recharge_records(openid, kind)
+        self._records_cache[kind] = (time.monotonic(), items, err)
+        return items, err
+
+    async def _fetch_recharge_records(
+        self,
+        openid: str,
+        kind: str,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        if kind == "electricity":
+            room_sources = ((1, "照明", "light"), (2, "空调", "ac"))
+            consume_type = 2
+        else:
+            room_sources = ((3, "水表", "water"),)
+            consume_type = 3
+
+        async with httpx.AsyncClient(
+            verify=False,
+            timeout=DEFAULT_TIMEOUT,
+        ) as client:
+            items: list[dict[str, Any]] = []
+            errors: list[str] = []
+            room_keys: dict[tuple[str, float], int] = {}
+
+            for room_type, label, fee_key in room_sources:
+                room = await self._get_room_buy_records(
+                    client,
+                    openid,
+                    consume_type,
+                    room_type,
+                    label,
+                )
+                if room is not None:
+                    self._fee_recharges_cache[fee_key] = (time.monotonic(), room)
+                    items.extend(room)
+                    for rec in room:
+                        key = (
+                            str(rec.get("time") or "").strip(),
+                            round(float(rec.get("amount") or 0), 2),
+                        )
+                        room_keys[key] = room_keys.get(key, 0) + 1
+                else:
+                    errors.append(f"{label}充值记录获取失败")
+
+            personal = await self._get_personal_buy_records(
+                client, openid, consume_type
+            )
+            if personal is not None:
+                # Personal recharge records overlap with room records for the
+                # current room; keep room entries and only append unmatched
+                # personal records (e.g. recharges for a previous room).
+                for rec in personal:
+                    key = (
+                        str(rec.get("time") or "").strip(),
+                        round(float(rec.get("amount") or 0), 2),
+                    )
+                    if room_keys.get(key, 0) > 0:
+                        room_keys[key] -= 1
+                        continue
+                    items.append(rec)
+            else:
+                errors.append("个人充值记录获取失败")
+
+            if kind == "water":
+                orders = await self._get_water_orders(client, openid)
+                if orders is not None:
+                    self._fee_recharges_cache["hot_water"] = (time.monotonic(), orders)
+                    items.extend(orders)
+                else:
+                    errors.append("水控订单获取失败")
+
+        if not items:
+            return [], "; ".join(errors) if errors else "暂无充值记录"
+        items.sort(key=lambda item: str(item.get("time") or ""), reverse=True)
+        return items, ("; ".join(errors) if errors else None)
+
+    async def _get_personal_buy_records(
+        self,
+        client: httpx.AsyncClient,
+        openid: str,
+        consume_type: int,
+    ) -> list[dict[str, Any]] | None:
+        try:
+            data = await self._get_json(
+                client,
+                "/weixinEle/getPersonalBuyInfo",
+                {"openId": openid, "consumeType": consume_type},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[HNUUtilityBalance] 查询个人充值记录失败：%s", exc)
+            return None
+        if data.get("statusCode") != "200":
+            return None
+
+        obj = data.get("resultObject") or {}
+        records: list[dict[str, Any]] = []
+        for item in obj.get("list") or []:
+            if not isinstance(item, dict):
+                continue
+            records.append(
+                {
+                    "time": str(item.get("createTime") or ""),
+                    "amount": self._safe_float(item.get("payMoney"), default=0.0),
+                    "desc": f"{item.get('roomName') or ''!s} · 个人充值",
+                    "source": "personal",
+                }
+            )
+        return records
+
+    async def _get_room_buy_records(
+        self,
+        client: httpx.AsyncClient,
+        openid: str,
+        consume_type: int,
+        room_type: int,
+        label: str,
+    ) -> list[dict[str, Any]] | None:
+        try:
+            data = await self._get_json(
+                client,
+                "/weixinEle/getRoomBuyInfo",
+                {"openId": openid, "consumeType": consume_type, "roomType": room_type},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[HNUUtilityBalance] 查询房间充值记录失败：%s", exc)
+            return None
+        if data.get("statusCode") != "200":
+            return None
+
+        obj = data.get("resultObject") or {}
+        records: list[dict[str, Any]] = []
+        for item in obj.get("list") or []:
+            if not isinstance(item, dict):
+                continue
+            records.append(
+                {
+                    "time": str(item.get("createTime") or ""),
+                    "amount": self._safe_float(item.get("payMoney"), default=0.0),
+                    "desc": f"{label} · {item.get('realName') or ''!s}",
+                    "source": "room",
+                }
+            )
+        return records
+
+    async def _get_water_orders(
+        self,
+        client: httpx.AsyncClient,
+        openid: str,
+    ) -> list[dict[str, Any]] | None:
+        result, _ = await self.fetch_balance_snapshot()
+        school_name = str(result.get("school") or "").strip()
+        if not school_name:
+            return []
+        try:
+            data = await self._get_json(
+                client,
+                "/applet/getBuyInfo",
+                {"openId": openid, "schoolName": school_name},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[HNUUtilityBalance] 查询水控订单失败：%s", exc)
+            return None
+        if data.get("statusCode") != "200":
+            return None
+
+        obj = data.get("resultObject") or []
+        records: list[dict[str, Any]] = []
+        for item in obj if isinstance(obj, list) else []:
+            if not isinstance(item, dict):
+                continue
+            records.append(
+                {
+                    "time": str(item.get("createTime") or ""),
+                    "amount": self._safe_float(item.get("payMoney"), default=0.0),
+                    "desc": f"水控订单 · {item.get('orderId') or ''!s}",
+                    "source": "order",
+                }
+            )
+        return records
+
+    async def _fetch_consume_records(
+        self,
+        openid: str,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        result, _ = await self.fetch_balance_snapshot()
+        school_name = str(result.get("school") or "").strip()
+        if not school_name:
+            return [], "缺少校区信息，无法获取用水记录"
+
+        try:
+            async with httpx.AsyncClient(
+                verify=False,
+                timeout=DEFAULT_TIMEOUT,
+            ) as client:
+                data = await self._get_json(
+                    client,
+                    "/applet/getConsumeInfo",
+                    {"openId": openid, "schoolName": school_name},
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[HNUUtilityBalance] 查询水控消费记录失败：%s", exc)
+            return [], f"水控消费记录获取失败：{exc}"
+
+        if data.get("statusCode") != "200":
+            return [], data.get("message") or "水控消费记录获取失败"
+
+        obj = data.get("resultObject") or []
+        items: list[dict[str, Any]] = []
+        for item in obj if isinstance(obj, list) else []:
+            if not isinstance(item, dict):
+                continue
+            items.append(
+                {
+                    "time": str(item.get("createTime") or item.get("consTime") or ""),
+                    "amount": self._safe_float(item.get("consPrice"), default=0.0),
+                    "quantity": self._safe_float(item.get("consQuantity"), default=0.0),
+                    "desc": str(item.get("deviceName") or "扫码用水"),
+                    "source": "consume",
+                }
+            )
+        items.sort(key=lambda item: str(item.get("time") or ""), reverse=True)
+        if not items:
+            return [], "暂无用水记录"
+        return items, None
+
+    def page_config_summary(self) -> dict[str, Any]:
+        """Return the plugin configuration surface shown by the Dashboard page.
+
+        Returns:
+            A dict describing the current config for the page header.
+        """
+        return {
+            "auto_check": self._auto_check_enabled(),
+            "interval_minutes": self._get_check_interval_minutes(),
+            "llm_tool": self._llm_tool_enabled(),
+            "reminders": len(self._load_reminders()),
+            "openid_configured": bool(self._get_openid()),
+        }
 
     def _load_reminders(self) -> list[Reminder]:
         raw_reminders = self.config.get("reminders", [])
@@ -608,11 +982,11 @@ class HNUUtilityBalancePlugin(Star):
         return str(self.config.get("openid", "") or "").strip()
 
     def _get_check_interval_minutes(self) -> int:
-        raw = self.config.get("check_interval_minutes", 60)
+        raw = self.config.get("check_interval_minutes", 120)
         try:
             interval = int(raw)
         except (TypeError, ValueError):
-            interval = 60
+            interval = 120
         return max(1, interval)
 
     @staticmethod
@@ -650,3 +1024,4 @@ class HNUUtilityBalancePlugin(Star):
         if self._monitor_task and not self._monitor_task.done():
             self._monitor_task.cancel()
             await asyncio.gather(self._monitor_task, return_exceptions=True)
+        self._unregister_llm_tools()
