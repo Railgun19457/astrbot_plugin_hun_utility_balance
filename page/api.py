@@ -66,6 +66,8 @@ class HNUUtilityPageAPI:
             )
 
         result, err = await plugin.fetch_balance_snapshot()
+        if err and result:
+            err = f"{err}（显示上次成功查询的数据）"
         return json_response(
             {
                 "account": self._account(result),
