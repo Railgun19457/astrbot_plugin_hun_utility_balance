@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -103,11 +105,12 @@ class HNUUtilityBalancePlugin(Star):
         self.history = SnapshotHistory(self.data_dir / "balance_history.json")
         self._balance_cache: tuple[str, float, dict[str, Any]] | None = None
         self._records_cache: dict[
-            str, tuple[float, list[dict[str, Any]], str | None]
+            tuple[str, str], tuple[float, list[dict[str, Any]], str | None]
         ] = {}
-        self._fee_recharges_cache: dict[
-            str, tuple[float, list[dict[str, Any]] | None]
+        self._recharge_cache: dict[
+            tuple[str, str], tuple[float, list[dict[str, Any]]]
         ] = {}
+        self._recharge_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.page_api = HNUUtilityPageAPI(self)
         self.page_api.register()
 
@@ -215,7 +218,7 @@ class HNUUtilityBalancePlugin(Star):
                     await self._wait_for_schedule_change(wait_seconds)
                     continue
 
-                await self._run_reminder_check(manual=False)
+                await self._run_reminder_check()
                 self._update_next_auto_check_time(notify=False)
         except asyncio.CancelledError:
             raise
@@ -252,41 +255,29 @@ class HNUUtilityBalancePlugin(Star):
         if notify:
             self._schedule_event.set()
 
-    async def _run_reminder_check(
-        self,
-        *,
-        manual: bool,
-        preloaded_result: dict[str, Any] | None = None,
-    ) -> str:
+    async def _run_reminder_check(self) -> None:
         openid = self._get_openid()
         if not openid:
-            if not self._missing_openid_warned or manual:
+            if not self._missing_openid_warned:
                 logger.warning("[HNUUtilityBalance] 未配置 openid，跳过检测。")
                 self._missing_openid_warned = True
-            return "未配置 openid，已跳过检测。"
+            return
 
         reminders = self._load_reminders()
         if not reminders:
-            if not self._invalid_reminders_warned or manual:
+            if not self._invalid_reminders_warned:
                 logger.warning("[HNUUtilityBalance] 未配置有效提醒，跳过检测。")
                 self._invalid_reminders_warned = True
-            return "未配置有效提醒，已跳过检测。"
+            return
 
-        if preloaded_result is None:
-            result, err = await self._query(openid)
-            if err:
-                logger.warning("[HNUUtilityBalance] 检测查询失败：%s", err)
-                return f"检测查询失败：{err}"
-        else:
-            result = preloaded_result
+        result, err = await self._query(openid)
+        if err:
+            logger.warning("[HNUUtilityBalance] 检测查询失败：%s", err)
+            return
 
-        sent = 0
-        triggered = 0
-        skipped = 0
         for reminder in reminders:
             amount = self._get_fee_amount(result, reminder.fee_key)
             if amount is None:
-                skipped += 1
                 logger.warning(
                     "[HNUUtilityBalance] 无法读取费用类型 %s 的余额。",
                     reminder.fee_type,
@@ -295,30 +286,19 @@ class HNUUtilityBalancePlugin(Star):
 
             alert_key = self._build_alert_key(reminder)
             if amount <= reminder.threshold:
-                triggered += 1
-                if alert_key in self._active_alert_keys and not manual:
+                if alert_key in self._active_alert_keys:
                     continue
-
                 message = self._format_alert_message(result, reminder, amount)
-                success_count = await self._send_to_umos(reminder.session_umos, message)
-                if success_count > 0:
-                    sent += success_count
+                if await self._send_to_umos(reminder.session_umos, message):
                     self._active_alert_keys.add(alert_key)
             else:
                 self._active_alert_keys.discard(alert_key)
 
-        if manual:
-            return (
-                f"检测完成：有效提醒 {len(reminders)} 个，触发 {triggered} 个，"
-                f"已发送 {sent} 条，跳过 {skipped} 个。"
-            )
-        return ""
-
-    async def _send_to_umos(self, umos: tuple[str, ...], text: str) -> int:
-        sent = 0
+    async def _send_to_umos(self, umos: tuple[str, ...], text: str) -> bool:
+        sent = False
         for umo in umos:
             if await self._send_to_umo(umo, text):
-                sent += 1
+                sent = True
         return sent
 
     async def _send_to_umo(self, umo: str, text: str) -> bool:
@@ -466,43 +446,53 @@ class HNUUtilityBalancePlugin(Star):
         return result, err
 
     def clear_page_records_cache(self) -> None:
-        """Drop cached recharge / consume records so the page reloads them."""
-        self._records_cache.clear()
-        self._fee_recharges_cache.clear()
+        """Drop record caches without repopulating them from in-flight requests."""
+        self._records_cache = {}
+        self._recharge_cache = {}
+
+    async def _cached_recharges(
+        self,
+        openid: str,
+        source: str,
+        fetch: Callable[[], Awaitable[list[dict[str, Any]] | None]],
+    ) -> list[dict[str, Any]] | None:
+        key = (openid, source)
+        async with self._recharge_locks[source]:
+            cache = self._recharge_cache
+            cached = cache.get(key)
+            if (
+                cached is not None
+                and time.monotonic() - cached[0] < PAGE_RECORDS_CACHE_SECONDS
+            ):
+                return cached[1]
+
+            records = await fetch()
+            if records is not None:
+                cache[key] = (time.monotonic(), records)
+            return records
+
+    async def _get_fee_recharge_records(
+        self, client: AsyncHnuUtilityClient, fee: str
+    ) -> list[dict[str, Any]] | None:
+        if fee == "hot_water":
+            return await self._get_water_orders(client)
+
+        consume_type, room_type = ROOM_RECHARGE_TYPES[fee]
+        return await self._get_room_buy_records(
+            client, consume_type, room_type, self.FEE_TYPE_LABELS[fee]
+        )
 
     async def fetch_fee_recharges(self, fee: str) -> list[dict[str, Any]] | None:
-        """Fetch upstream recharge records for a single fee type.
-
-        Args:
-            fee: One of ``light``, ``ac``, ``water`` or ``hot_water``.
-
-        Returns:
-            Normalized recharge records on success, or ``None`` when the
-            upstream request failed or ``openid`` is not configured.
-        """
-        cached = self._fee_recharges_cache.get(fee)
-        if cached and time.monotonic() - cached[0] < PAGE_RECORDS_CACHE_SECONDS:
-            return cached[1]
-
+        """Return recharge records for the balance chart."""
         openid = self._get_openid()
-        if not openid:
+        if not openid or (fee not in ROOM_RECHARGE_TYPES and fee != "hot_water"):
             return None
 
-        room_params = ROOM_RECHARGE_TYPES.get(fee)
-        async with self._utility_client(openid) as client:
-            if room_params is not None:
-                consume_type, room_type = room_params
-                records = await self._get_room_buy_records(
-                    client, consume_type, room_type, self.FEE_TYPE_LABELS[fee]
-                )
-            elif fee == "hot_water":
-                records = await self._get_water_orders(client)
-            else:
-                return None
+        async def fetch() -> list[dict[str, Any]] | None:
+            async with self._utility_client(openid) as client:
+                return await self._get_fee_recharge_records(client, fee)
 
-        if records is not None:
-            self._fee_recharges_cache[fee] = (time.monotonic(), records)
-        return records
+        return await self._cached_recharges(openid, fee, fetch)
 
     async def fetch_page_records(
         self,
@@ -518,19 +508,21 @@ class HNUUtilityBalancePlugin(Star):
             at least one source succeeded). Sources that fail individually are
             skipped and reported through the returned error.
         """
-        cached = self._records_cache.get(kind)
-        if cached and time.monotonic() - cached[0] < PAGE_RECORDS_CACHE_SECONDS:
-            return cached[1], cached[2]
-
         openid = self._get_openid()
         if not openid:
             return [], "未配置 openid"
+
+        key = (openid, kind)
+        cache = self._records_cache
+        cached = cache.get(key)
+        if cached and time.monotonic() - cached[0] < PAGE_RECORDS_CACHE_SECONDS:
+            return cached[1], cached[2]
 
         if kind == "consume":
             items, err = await self._fetch_consume_records(openid)
         else:
             items, err = await self._fetch_recharge_records(openid, kind)
-        self._records_cache[kind] = (time.monotonic(), items, err)
+        cache[key] = (time.monotonic(), items, err)
         return items, err
 
     async def _fetch_recharge_records(
@@ -539,7 +531,7 @@ class HNUUtilityBalancePlugin(Star):
         kind: str,
     ) -> tuple[list[dict[str, Any]], str | None]:
         fee_key = kind if kind in ROOM_RECHARGE_TYPES else "water"
-        consume_type, room_type = ROOM_RECHARGE_TYPES[fee_key]
+        consume_type, _ = ROOM_RECHARGE_TYPES[fee_key]
         label = self.FEE_TYPE_LABELS[fee_key]
 
         async with self._utility_client(openid) as client:
@@ -547,11 +539,10 @@ class HNUUtilityBalancePlugin(Star):
             errors: list[str] = []
             room_keys: dict[tuple[str, float], int] = {}
 
-            room = await self._get_room_buy_records(
-                client, consume_type, room_type, label
+            room = await self._cached_recharges(
+                openid, fee_key, lambda: self._get_fee_recharge_records(client, fee_key)
             )
             if room is not None:
-                self._fee_recharges_cache[fee_key] = (time.monotonic(), room)
                 items.extend(room)
                 for rec in room:
                     key = (
@@ -562,7 +553,11 @@ class HNUUtilityBalancePlugin(Star):
             else:
                 errors.append(f"{label}充值记录获取失败")
 
-            personal = await self._get_personal_buy_records(client, consume_type)
+            personal = await self._cached_recharges(
+                openid,
+                f"personal:{consume_type.value}",
+                lambda: self._get_personal_buy_records(client, consume_type),
+            )
             if personal is not None:
                 # Personal recharge records overlap with room records for the
                 # current room and mix lighting/AC under consumeType=2; filter
@@ -585,9 +580,10 @@ class HNUUtilityBalancePlugin(Star):
                 errors.append("个人充值记录获取失败")
 
             if kind == "water":
-                orders = await self._get_water_orders(client)
+                orders = await self._cached_recharges(
+                    openid, "hot_water", lambda: self._get_water_orders(client)
+                )
                 if orders is not None:
-                    self._fee_recharges_cache["hot_water"] = (time.monotonic(), orders)
                     items.extend(orders)
                 else:
                     errors.append("水控订单获取失败")
@@ -649,6 +645,8 @@ class HNUUtilityBalancePlugin(Star):
         self,
         client: AsyncHnuUtilityClient,
     ) -> list[dict[str, Any]] | None:
+        if client.open_id != self._get_openid():
+            return None
         result, _ = await self.fetch_balance_snapshot()
         school_name = str(result.get("school") or "").strip()
         if not school_name:

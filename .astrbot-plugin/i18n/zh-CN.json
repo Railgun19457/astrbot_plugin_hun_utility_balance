@@ -7,6 +7,7 @@
   "views": {
     "dashboard": {
       "title": "水电费查询",
+      "description": "查看水电费余额、用量趋势和充值记录。",
       "refresh": "刷新",
       "header": {
         "autoCheck": "自动检测每 {minutes} 分钟",

@@ -1,9 +1,13 @@
 name: astrbot_plugin_hun_utility_balance
 display_name: HNU水电费查询
 desc: 海大售电水电费查询与低余额提醒插件
-version: v0.2.2
+version: v0.2.3
 author: Railgun19457
 repo: https://github.com/Railgun19457/astrbot_plugin_hun_utility_balance
-astrbot_version: ">=4.25.3"
+category: utility
+astrbot_version: ">=4.30.0"
 views:
   - name: dashboard
+    target: plugin_page
+    title: 水电费查询
+    description: 查看水电费余额、用量趋势和充值记录。

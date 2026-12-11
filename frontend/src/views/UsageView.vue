@@ -160,6 +160,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from "vue";
 import { apiGet } from "../api";
+import { formatMoney } from "../format";
 import { t } from "../i18n";
 import TrendLineChart from "../components/TrendLineChart.vue";
 
@@ -309,16 +310,6 @@ watch(
 
 onMounted(load);
 
-function formatMoney(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) {
-    return "--";
-  }
-  if (number === Math.round(number)) {
-    return String(number);
-  }
-  return number.toFixed(2);
-}
 
 function formatDate(timestamp) {
   const date = new Date(timestamp);

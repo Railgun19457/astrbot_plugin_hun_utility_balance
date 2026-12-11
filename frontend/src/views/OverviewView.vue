@@ -66,6 +66,7 @@
 
 <script setup>
 import { computed, ref } from "vue";
+import { formatMoney } from "../format";
 import { t } from "../i18n";
 import StatCard from "../components/StatCard.vue";
 import UsageView from "./UsageView.vue";
@@ -159,16 +160,6 @@ function feeIcon(key) {
   return "$fire";
 }
 
-function formatMoney(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) {
-    return "--";
-  }
-  if (number === Math.round(number)) {
-    return String(number);
-  }
-  return number.toFixed(2);
-}
 </script>
 
 <style scoped>

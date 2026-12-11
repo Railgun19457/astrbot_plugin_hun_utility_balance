@@ -2,7 +2,7 @@
 
 ![:name](https://count.getloli.com/@hnu_balance?name=hnu_balance&theme=miku&padding=7&offset=0&align=top&scale=1&pixelated=1&darkmode=auto)
 
-AstrBot 插件：查询海南大学水电费余额，并按配置定时检测低余额提醒。
+AstrBot 插件：查询海南大学水电费余额，并按配置定时检测低余额提醒。需要 AstrBot 4.30.0 或更高版本。
 
 插件通过 [hnu-utility-balance](https://pypi.org/project/hnu-utility-balance/) 查询学校接口。AstrBot 安装插件时会安装该依赖。
 

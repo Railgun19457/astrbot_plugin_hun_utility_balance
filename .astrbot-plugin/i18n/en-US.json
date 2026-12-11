@@ -7,6 +7,7 @@
   "views": {
     "dashboard": {
       "title": "Utility Balance",
+      "description": "View utility balances, usage trends, and top-up history.",
       "refresh": "Refresh",
       "header": {
         "autoCheck": "Auto check every {minutes} minutes",
